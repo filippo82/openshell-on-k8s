@@ -1,4 +1,9 @@
 ---
+openshell_deployment_target: standalone
+spark_ssh_access: "{{ openshell_deployment_target == 'dgx-spark' }}"
+spark_lab_ca_file: /etc/rancher/k3s/openshell-lab-ca.crt
+linux_artifact_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+
 # ============================================================================
 # OpenShell Fleet — cluster + component configuration
 # Secrets (upstream_api_key) are NOT here. Pass at runtime:
@@ -111,6 +116,9 @@ openshell_cli_version: "v{{ openshell_chart_version }}"
 # OpenShell community base image, built from images/pi-sandbox.
 sandbox_image_repository: ghcr.io/ansjindal/openshell-on-k8s/pi-sandbox
 sandbox_image_tag: "1.5.2"
+sandbox_image_digest: ""
+sandbox_image_source: remote
+sandbox_image_pull_policy: "{{ 'IfNotPresent' if sandbox_image_source == 'local' else '' }}"
 # Lab CA: cert-manager ClusterIssuer that signs in-cluster HTTPS for the public
 # host (Keycloak). The bundle ConfigMap (public roots + lab CA) is what the
 # gateway and the console trust for the OIDC issuer.
@@ -145,6 +153,7 @@ keycloak_admin_user: admin
 # Service (gateway-side token validation only; browser login won't match).
 keycloak_base_url: ""
 keycloak_relative_path: "/auth"      # Keycloak served under this path (KC_HTTP_RELATIVE_PATH)
+keycloak_https_service_port: "{{ envoy_web_nodeport if spark_ssh_access | bool else 443 }}"
 keycloak_issuer_url: "{{ (keycloak_base_url ~ keycloak_relative_path ~ '/realms/' ~ keycloak_realm) if (keycloak_base_url | length) > 0 else ('http://keycloak.' ~ keycloak_namespace ~ '.svc.cluster.local:8080/realms/' ~ keycloak_realm) }}"
 # In-cluster Keycloak issuer — used for SERVER-SIDE back-channel calls (token/userinfo) from
 # in-cluster OAuth clients like Grafana. The public host is fronted by the launchpad Pomerium

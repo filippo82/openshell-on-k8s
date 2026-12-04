@@ -88,8 +88,8 @@
       ansible.builtin.command: kubectl -n {{ keycloak_namespace }} rollout status deploy/keycloak --timeout=300s
       changed_when: false
 
-    # Inside the cluster the public host resolves to Keycloak's Service (port 443
-    # = Keycloak's HTTPS listener with the lab-CA certificate). k3s's CoreDNS
+    # Inside the cluster the issuer hostname resolves to Keycloak's Service,
+    # which exposes HTTPS on the issuer's port. k3s's CoreDNS
     # imports *.override files from ConfigMap kube-system/coredns-custom.
     - name: Resolve {{ keycloak_public_host | default('-') }} to Keycloak inside the cluster (CoreDNS rewrite)
       ansible.builtin.shell: |
@@ -114,17 +114,17 @@
       ansible.builtin.shell: |
         set -euo pipefail
         ca="$(mktemp)"
+        trap 'rm -f "$ca"' EXIT
         kubectl -n {{ cert_manager_namespace }} get secret lab-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > "$ca"
         ip="$(kubectl -n {{ keycloak_namespace }} get svc keycloak -o jsonpath='{.spec.clusterIP}')"
-        curl -fsS --cacert "$ca" --resolve "{{ keycloak_public_host }}:443:${ip}" \
-          "https://{{ keycloak_public_host }}{{ keycloak_relative_path }}/realms/{{ keycloak_realm }}/.well-known/openid-configuration" \
+        curl -fsS --cacert "$ca" --resolve "{{ keycloak_public_host }}:{{ keycloak_https_service_port }}:${ip}" \
+          "{{ keycloak_issuer_url }}/.well-known/openid-configuration" \
           | python3 -c 'import sys,json; print(json.load(sys.stdin)["issuer"])'
-        rm -f "$ca"
       args: { executable: /bin/bash }
       register: _issuer_check
       retries: 20
       delay: 6
-      until: _issuer_check.rc == 0
+      until: _issuer_check.rc == 0 and _issuer_check.stdout == keycloak_issuer_url
       changed_when: false
       when: keycloak_base_url | length > 0
 

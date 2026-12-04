@@ -3,6 +3,12 @@ write-kubeconfig-mode: "644"
 disable:
   - traefik
   - servicelb
+{% if spark_ssh_access | bool %}
+kube-proxy-arg:
+  - "proxy-mode=iptables"
+  - "nodeport-addresses=127.0.0.0/8"
+  - "iptables-localhost-nodeports=true"
+{% endif %}
 {% endif %}
 {% if mesh_present | default(false) | bool %}
 flannel-iface: {{ mesh_iface }}

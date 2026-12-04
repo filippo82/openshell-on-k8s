@@ -22,6 +22,7 @@ const LAB_KUBECONFIG = process.env.LAB_KUBECONFIG || "/etc/rancher/k3s/k3s.yaml"
 process.env.OPENSHELL_WORKSPACE ||= "lab";
 const LAB_RC = process.env.LAB_RC || `${process.cwd()}/lab/labrc`;
 const MAX_SESSIONS = parseInt(process.env.LAB_MAX_SESSIONS || "25", 10);
+const LAB_ALLOWED_ORIGIN = process.env.LAB_ALLOWED_ORIGIN;
 
 // Lab-shell env, with OPENSHELL_GATEWAY_ENDPOINT/TLS stripped. The workshop service sets those
 // for the console's gRPC client (web/src/lib/grpc.ts), but when they're present the `openshell`
@@ -90,6 +91,11 @@ function runCheckStream(cmd, onChunk) {
 }
 
 const server = createServer((req, res) => {
+  if (req.method === "POST" && LAB_ALLOWED_ORIGIN && req.headers.origin !== LAB_ALLOWED_ORIGIN) {
+    res.writeHead(403);
+    res.end("Forbidden");
+    return;
+  }
   if (req.method === "POST" && (req.url || "").split("?")[0] === "/api/check") {
     let body = "";
     req.on("data", (c) => { body += c; if (body.length > 8192) req.destroy(); });
@@ -131,6 +137,10 @@ const wss = new WebSocketServer({ noServer: true });
 server.on("upgrade", (req, socket, head) => {
   const { pathname } = parse(req.url || "");
   if (pathname !== "/ws/term") { socket.destroy(); return; }
+  if (LAB_ALLOWED_ORIGIN && req.headers.origin !== LAB_ALLOWED_ORIGIN) {
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    return;
+  }
   wss.handleUpgrade(req, socket, head, (ws) => {
     if (sessions >= MAX_SESSIONS) {
       ws.send("\r\n\x1b[31mToo many active lab sessions. Try again shortly.\x1b[0m\r\n");

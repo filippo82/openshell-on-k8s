@@ -76,6 +76,10 @@
 
     - name: Console summary
       ansible.builtin.debug:
-        msg:
-          - "Console: {{ console_url }}  (sign in with Keycloak; realm {{ keycloak_realm }})"
-          - "Brev/launchpad: a Secure Link named after '{{ console_host.split('-')[0] }}' on host port {{ console_host_port }}."
+        msg: >-
+          Console at {{ console_url }} (sign in with Keycloak, realm {{ keycloak_realm }}).
+          {% if spark_ssh_access | bool %}
+          Connect through the Spark SSH tunnel.
+          {% else %}
+          Brev/launchpad forwards host port {{ console_host_port }} through a Secure Link.
+          {% endif %}

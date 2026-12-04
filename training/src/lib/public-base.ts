@@ -18,6 +18,9 @@ import { headers } from "next/headers";
 // values baked at deploy time and must be set correctly via PUBLIC_BASE_URL /
 // BREV_URL_DOMAIN. The box cannot self-detect its public domain from inside.
 export async function publicBaseUrl(): Promise<string> {
+  if (process.env.LAB_ALLOWED_ORIGIN && process.env.PUBLIC_BASE_URL) {
+    return process.env.PUBLIC_BASE_URL;
+  }
   const h = await headers();
   const host = h.get("x-forwarded-host") ?? h.get("host");
   if (host) {

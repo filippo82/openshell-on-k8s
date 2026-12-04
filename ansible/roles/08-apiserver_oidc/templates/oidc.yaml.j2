@@ -2,6 +2,9 @@
 # is a kubectl identity. Merged with the main config.yaml by k3s (config.yaml.d).
 kube-apiserver-arg:
   - "oidc-issuer-url={{ keycloak_issuer_url }}"
+{% if spark_ssh_access | bool %}
+  - "oidc-ca-file={{ spark_lab_ca_file }}"
+{% endif %}
   - "oidc-client-id={{ oidc_apiserver_client_id }}"
   - "oidc-username-claim={{ oidc_username_claim }}"
   - "oidc-username-prefix={{ oidc_username_prefix }}"

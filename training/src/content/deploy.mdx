@@ -53,6 +53,8 @@ helm upgrade --install litellm oci://ghcr.io/berriai/litellm-helm --version 1.10
 
 NVIDIA's Helm chart, in namespace `openshell`, with `pi-sandbox` as the default sandbox image. Its settings are in [`values.yaml`](https://github.com/ansjindal/openshell-on-k8s/blob/main/ansible/roles/09-openshell_gateway/files/values.yaml): who may sign in, operator mode for workspaces, fail-closed policy loading.
 
+This example uses Brev's published image. On Spark, setup builds the image locally by default or uses the registry image selected in `.env`.
+
 ```bash-ref
 helm upgrade --install openshell oci://ghcr.io/nvidia/openshell/helm-chart --version 0.1.7 \
   --namespace openshell --create-namespace -f values.yaml \
@@ -66,8 +68,9 @@ helm upgrade --install openshell oci://ghcr.io/nvidia/openshell/helm-chart --ver
 Downloaded from the release, and signed in to the gateway as the lab operator.
 
 ```bash-ref
-curl -fsSLO https://github.com/NVIDIA/OpenShell/releases/download/v0.1.7/openshell-x86_64-unknown-linux-musl.tar.gz
-tar -xzf openshell-x86_64-unknown-linux-musl.tar.gz openshell && sudo install -m 0755 openshell /usr/local/bin/
+asset="openshell-$(uname -m)-unknown-linux-musl.tar.gz"
+curl -fsSLO "https://github.com/NVIDIA/OpenShell/releases/download/v0.1.7/$asset"
+tar -xzf "$asset" openshell && sudo install -m 0755 openshell /usr/local/bin/
 openshell gateway add https://localhost:30808 --local --name fleet
 ```
 

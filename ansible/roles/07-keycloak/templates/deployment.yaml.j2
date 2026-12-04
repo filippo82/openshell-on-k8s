@@ -19,7 +19,7 @@ spec:
     # issuer (https://<public host>/auth/realms/...) without leaving the cluster.
     # Certificate keycloak-public-tls comes from the lab CA.
     - name: https
-      port: 443
+      port: {{ keycloak_https_service_port }}
       targetPort: 8443
 {% endif %}
 ---

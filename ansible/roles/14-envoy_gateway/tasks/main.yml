@@ -24,6 +24,34 @@
       args: { executable: /bin/bash }
       changed_when: false
 
+    - name: Issue and wait for the Spark HTTPS certificate
+      when: spark_ssh_access | bool
+      block:
+        - name: Request a lab certificate for both Spark UI hostnames
+          ansible.builtin.command: kubectl apply -f -
+          args:
+            stdin: |
+              apiVersion: cert-manager.io/v1
+              kind: Certificate
+              metadata:
+                name: spark-ingress-tls
+                namespace: {{ envoy_gateway_ns }}
+              spec:
+                secretName: spark-ingress-tls
+                dnsNames:
+                  - "{{ keycloak_base_url | urlsplit('hostname') }}"
+                  - "{{ console_url | urlsplit('hostname') }}"
+                privateKey: {algorithm: ECDSA, size: 256}
+                issuerRef: {name: {{ lab_ca_issuer }}, kind: ClusterIssuer}
+          register: _spark_cert_apply
+          changed_when: "'created' in _spark_cert_apply.stdout or 'configured' in _spark_cert_apply.stdout"
+
+        - name: Wait for the Spark HTTPS certificate
+          ansible.builtin.command: >-
+            kubectl -n {{ envoy_gateway_ns }} wait certificate/spark-ingress-tls
+            --for=condition=Ready --timeout=120s
+          changed_when: false
+
     # Only route to backends that actually exist: Keycloak (always, under SSO),
     # Grafana when monitoring is on, Headlamp when headlamp is on. Applying a
     # route into a missing namespace (e.g. headlamp off) fails the kubectl apply.
@@ -55,4 +83,4 @@
           - "  {{ keycloak_base_url | default('https://<host>') }}{{ keycloak_relative_path }}    (Keycloak)"
           - "  {{ keycloak_base_url | default('https://<host>') }}{{ grafana_path }}             (Grafana)"
           - "  {{ keycloak_base_url | default('https://<host>') }}{{ headlamp_path }}            (Headlamp)"
-          - "OpenShell gateway (gRPC): <node-ip>:{{ envoy_grpc_nodeport }} (separate listener)"
+          - "OpenShell gateway (gRPC): {{ '127.0.0.1' if spark_ssh_access | bool else '<node-ip>' }}:{{ envoy_grpc_nodeport }} (separate listener)"

@@ -33,6 +33,7 @@ for v in MODEL_API_KEY MODEL_BASE_URL MODEL_NAME \
          PUBLIC_BASE_URL CONSOLE_URL BREV_URL_PREFIX CONSOLE_URL_PREFIX BREV_URL_DOMAIN \
          ENVOY_WEB_NODEPORT ENVOY_GRPC_NODEPORT ENVOY_HOST_PORT CONSOLE_HOST_PORT \
          CREATE_FLEET FLEET_SIZE \
+         SANDBOX_IMAGE_SOURCE SANDBOX_IMAGE \
          ENABLE_TRAINING TRAINING_PORT GATEWAY_NODEPORT ANSIBLE_TAGS; do
   [ -n "${!v:-}" ] && printf '%s=%q\n' "$v" "${!v}" >> .env
 done
@@ -105,6 +106,8 @@ Set these as the Launchable's environment configuration (or in `.env`):
 | `ENVOY_HOST_PORT` / `CONSOLE_HOST_PORT` | low host ports the two links map to | `3001` / `3002` |
 | `CREATE_FLEET` | create agent-0..N-1 (baseline policy + `litellm` provider) | `true` |
 | `FLEET_SIZE` | how many sandboxes | `1` |
+| `SANDBOX_IMAGE_SOURCE` | `remote` pulls from a registry, `local` builds with Docker on the VM | `remote` |
+| `SANDBOX_IMAGE` | default sandbox workload image reference | `ghcr.io/ansjindal/openshell-on-k8s/pi-sandbox:1.5.2` in remote mode |
 | `ENABLE_TRAINING` | build + serve the training site | `true` |
 | `TRAINING_PORT` | port of the training site on the VM | `3000` |
 | `ENVOY_WEB_NODEPORT` | in-cluster Envoy NodePort (internal; not the public port) | `30080` |

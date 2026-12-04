@@ -20,6 +20,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 ANSIBLE_DIR="$ROOT/ansible"
+if (( $# != 0 )) && [[ "$#" != 2 || "$1" != "--target" || "$2" != "dgx-spark" ]]; then
+  printf 'Usage: %s [--target dgx-spark]\n' "$0" >&2
+  exit 2
+fi
 
 # ---- logging ----------------------------------------------------------------
 log()  { printf '\033[1;32m[+]\033[0m %s\n' "$*"; }
@@ -42,6 +46,8 @@ else
   warn "No .env found — copy .env.example to .env and fill in MODEL_API_KEY."
   warn "Continuing with defaults (the platform comes up, but model calls fail without a key)."
 fi
+# The entry point selects the target independently of .env.
+DEPLOYMENT_TARGET="${2:-brev}"
 
 # ---- config (env or defaults) ----------------------------------------------
 # The upstream model. The older OPENSHELL_API_KEY / _BASE_URL / _MODEL names still work.
@@ -79,8 +85,54 @@ ENVOY_GRPC_NODEPORT="${ENVOY_GRPC_NODEPORT:-30081}"
 ENVOY_HOST_PORT="${ENVOY_HOST_PORT:-3001}"
 CONSOLE_HOST_PORT="${CONSOLE_HOST_PORT:-3002}"
 
-brevid="$(hostname | sed -n 's/^brev-//p')"
-[[ -z "$brevid" ]] && brevid="${BREV_ENV_ID:-}"
+configure_sandbox_image() {
+  local default_image image_name image_last
+  SANDBOX_IMAGE_PULL_POLICY=
+  if [[ "$DEPLOYMENT_TARGET" == "dgx-spark" ]]; then
+    SANDBOX_IMAGE_SOURCE="${SANDBOX_IMAGE_SOURCE:-local}"
+  else
+    SANDBOX_IMAGE_SOURCE="${SANDBOX_IMAGE_SOURCE:-remote}"
+  fi
+  case "$SANDBOX_IMAGE_SOURCE" in
+    local)
+      default_image=localhost/openshell-lab/pi-sandbox:1.5.2
+      SANDBOX_IMAGE_PULL_POLICY=IfNotPresent
+      ;;
+    remote)
+      if [[ "$DEPLOYMENT_TARGET" == "dgx-spark" ]]; then
+        [[ -n "${SANDBOX_IMAGE:-}" ]] || die "Set SANDBOX_IMAGE to an ARM64 registry image when SANDBOX_IMAGE_SOURCE=remote on Spark."
+      fi
+      default_image=ghcr.io/ansjindal/openshell-on-k8s/pi-sandbox:1.5.2
+      # Resolve a custom remote tag in its registry even if that tag was
+      # previously imported from a local build.
+      if [[ -n "${SANDBOX_IMAGE:-}" ]]; then
+        SANDBOX_IMAGE_PULL_POLICY=Always
+      fi
+      ;;
+    *) die "SANDBOX_IMAGE_SOURCE must be local or remote." ;;
+  esac
+  SANDBOX_IMAGE="${SANDBOX_IMAGE:-$default_image}"
+  SANDBOX_IMAGE_TAG=
+  SANDBOX_IMAGE_DIGEST=
+  image_name="${SANDBOX_IMAGE%%@*}"
+  image_last="${image_name##*/}"
+  if [[ "$image_last" == *:* ]]; then
+    SANDBOX_IMAGE_TAG="${image_last##*:}"
+    image_name="${image_name%:*}"
+    [[ "$SANDBOX_IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || die "Invalid SANDBOX_IMAGE tag."
+  fi
+  if [[ "$SANDBOX_IMAGE" == *@* ]]; then
+    SANDBOX_IMAGE_DIGEST="${SANDBOX_IMAGE#*@}"
+    [[ "$SANDBOX_IMAGE_SOURCE" == "remote" && "$SANDBOX_IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+      die "SANDBOX_IMAGE digests must use sha256 and remote mode."
+  fi
+  local component='[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*'
+  local registry='[a-z0-9]+([.-][a-z0-9]+)*(:[0-9]+)?'
+  [[ "$image_name" =~ ^($registry/)?$component(/$component)*$ ]] || die "Invalid SANDBOX_IMAGE repository."
+  [[ -n "$SANDBOX_IMAGE_TAG" || -n "$SANDBOX_IMAGE_DIGEST" ]] || die "SANDBOX_IMAGE needs an explicit tag or digest."
+  SANDBOX_IMAGE_REPOSITORY="$image_name"
+}
+configure_sandbox_image
 
 # Brev writes the instance's exposed ports, with their public host names, to
 # /etc/brev/environment-context.json. Use it to pick the URLs automatically:
@@ -107,18 +159,42 @@ for p in json.load(sys.stdin).get("ports") or []:
     if mark in f:
         print(f.split(mark, 1)[1]); break' "$brevid" 2>/dev/null || true
 }
-if [[ -z "$BREV_URL_DOMAIN" ]]; then
-  BREV_URL_DOMAIN="$(brev_domain)"
-  [[ -n "$BREV_URL_DOMAIN" ]] && BREV_URL_DOMAIN_DETECTED=1
-  BREV_URL_DOMAIN="${BREV_URL_DOMAIN:-brevlab.com}"
-fi
 from_port() { local f; f="$(brev_fqdn_for_port "$1")"; [[ -n "$f" ]] && printf 'https://%s' "$f"; }
 derive() { [[ -n "$brevid" ]] && printf 'https://%s-%s.%s' "$1" "$brevid" "$BREV_URL_DOMAIN"; }
-if [[ "$ENABLE_SSO" == "true" ]]; then
-  [[ -n "$PUBLIC_BASE_URL" ]] || PUBLIC_BASE_URL="$(from_port "$ENVOY_HOST_PORT" || true)"
-  [[ -n "$PUBLIC_BASE_URL" ]] || PUBLIC_BASE_URL="$(derive "$BREV_URL_PREFIX" || true)"
-  [[ -n "$CONSOLE_URL" ]] || CONSOLE_URL="$(from_port "$CONSOLE_HOST_PORT" || true)"
-  [[ -n "$CONSOLE_URL" ]] || CONSOLE_URL="$(derive "$CONSOLE_URL_PREFIX" || true)"
+
+configure_brev_urls() {
+  local brevid
+  brevid="$(hostname | sed -n 's/^brev-//p')"
+  brevid="${brevid:-${BREV_ENV_ID:-}}"
+  if [[ -z "$BREV_URL_DOMAIN" ]]; then
+    BREV_URL_DOMAIN="$(brev_domain)"
+    [[ -n "$BREV_URL_DOMAIN" ]] && BREV_URL_DOMAIN_DETECTED=1
+    BREV_URL_DOMAIN="${BREV_URL_DOMAIN:-brevlab.com}"
+  fi
+  if [[ "$ENABLE_SSO" == "true" ]]; then
+    [[ -n "$PUBLIC_BASE_URL" ]] || PUBLIC_BASE_URL="$(from_port "$ENVOY_HOST_PORT" || true)"
+    [[ -n "$PUBLIC_BASE_URL" ]] || PUBLIC_BASE_URL="$(derive "$BREV_URL_PREFIX" || true)"
+    [[ -n "$CONSOLE_URL" ]] || CONSOLE_URL="$(from_port "$CONSOLE_HOST_PORT" || true)"
+    [[ -n "$CONSOLE_URL" ]] || CONSOLE_URL="$(derive "$CONSOLE_URL_PREFIX" || true)"
+  fi
+}
+
+if [[ "$DEPLOYMENT_TARGET" == "brev" ]]; then
+  configure_brev_urls
+else
+  [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "aarch64" ]] ||
+    die "Run dgx-spark/setup.sh on the ARM64 Linux Spark host, for example over SSH."
+  ENVOY_WEB_NODEPORT=30443
+  if [[ "$ENABLE_SSO" == "true" ]]; then
+    [[ "$GATEWAY_NODEPORT" != "$ENVOY_WEB_NODEPORT" && "$ENVOY_GRPC_NODEPORT" != "$ENVOY_WEB_NODEPORT" ]] ||
+      die "Spark reserves NodePort ${ENVOY_WEB_NODEPORT} for HTTPS."
+    PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-https://openshell.spark.test:${ENVOY_WEB_NODEPORT}}"
+    CONSOLE_URL="${CONSOLE_URL:-https://console.spark.test:${ENVOY_WEB_NODEPORT}}"
+    dns_label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+    spark_origin="^https://${dns_label}(\.${dns_label})+:${ENVOY_WEB_NODEPORT}$"
+    [[ "$PUBLIC_BASE_URL" =~ $spark_origin && "$CONSOLE_URL" =~ $spark_origin && "$PUBLIC_BASE_URL" != "$CONSOLE_URL" ]] ||
+      die "Spark SSO needs two distinct HTTPS hostnames on port ${ENVOY_WEB_NODEPORT} (PUBLIC_BASE_URL and CONSOLE_URL)."
+  fi
 fi
 
 # ---- preflight --------------------------------------------------------------
@@ -135,7 +211,7 @@ log "Host: ${cores} vCPU, ${memgb} GB RAM, arch $(uname -m)"
 
 if [[ -z "$MODEL_API_KEY" ]]; then
   warn "MODEL_API_KEY is empty — the platform deploys, but agents cannot call the"
-  warn "model until you set it in .env and re-run (ANSIBLE_TAGS=litellm ./scripts/setup.sh)."
+  warn "model until you set it in .env and rerun setup with ANSIBLE_TAGS=litellm."
 fi
 
 command -v openssl >/dev/null 2>&1 || { $SUDO apt-get install -y openssl >/dev/null 2>&1 || true; }
@@ -151,7 +227,7 @@ if [[ "$ENABLE_SSO" == "true" ]]; then
   [[ -n "$PUBLIC_BASE_URL" ]] || die "ENABLE_SSO=true but PUBLIC_BASE_URL is empty and the Brev id could not be derived. Set PUBLIC_BASE_URL (and CONSOLE_URL) in .env."
   [[ -n "$CONSOLE_URL" ]] || die "ENABLE_SSO=true but CONSOLE_URL is empty and the Brev id could not be derived. Set CONSOLE_URL in .env."
   log "SSO enabled — site: ${PUBLIC_BASE_URL}   console: ${CONSOLE_URL}"
-  if [[ "$PUBLIC_BASE_URL_EXPLICIT" == "0" && "$BREV_URL_DOMAIN_EXPLICIT" == "0" && "${BREV_URL_DOMAIN_DETECTED:-0}" == "0" ]]; then
+  if [[ "$DEPLOYMENT_TARGET" == "brev" && "$PUBLIC_BASE_URL_EXPLICIT" == "0" && "$BREV_URL_DOMAIN_EXPLICIT" == "0" && "${BREV_URL_DOMAIN_DETECTED:-0}" == "0" ]]; then
     warn "No Brev links found in $BREV_CONTEXT; URLs use the default domain '${BREV_URL_DOMAIN}'."
     warn "If this box is served on another domain, set BREV_URL_DOMAIN (or PUBLIC_BASE_URL + CONSOLE_URL) and re-run."
   fi
@@ -254,6 +330,12 @@ monitoring_enabled: ${ENABLE_MONITORING}
 sandboxes_enabled: ${CREATE_FLEET}
 fleet_size: ${FLEET_SIZE}
 gateway_nodeport: ${GATEWAY_NODEPORT}
+openshell_deployment_target: "${DEPLOYMENT_TARGET}"
+sandbox_image_source: "${SANDBOX_IMAGE_SOURCE}"
+sandbox_image_repository: "${SANDBOX_IMAGE_REPOSITORY}"
+sandbox_image_tag: "${SANDBOX_IMAGE_TAG}"
+sandbox_image_digest: "${SANDBOX_IMAGE_DIGEST}"
+sandbox_image_pull_policy: "${SANDBOX_IMAGE_PULL_POLICY}"
 ${SSO_SECRETS_BLOCK}
 EOF
 umask 022
@@ -268,7 +350,7 @@ TAGS_ARG=()
   ansible-playbook site.yml \
     -e @inventory/group_vars/secrets.yml \
     "${TAGS_ARG[@]}"
-) || die "Ansible run failed — see the output above. Fix and re-run ./scripts/setup.sh"
+) || die "Ansible run failed — see the output above, then rerun setup."
 
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
@@ -349,24 +431,38 @@ deploy_training() {
   ( cd "$site" && npm ci --include=dev --no-fund --no-audit && npm run build ) \
     || { warn "Training site build failed."; return 1; }
 
-  local run_user; run_user="$(id -un)"
+  local run_user training_host=0.0.0.0 training_origin=
+  run_user="$(id -un)"
+  if [[ "$DEPLOYMENT_TARGET" == "dgx-spark" ]]; then
+    if [[ "$ENABLE_SSO" == "true" ]]; then
+      training_host="$(ip -o -4 address show dev cni0 scope global | awk 'NR == 1 {split($4, addr, "/"); print addr[1]}')"
+      [[ -n "$training_host" ]] || { warn "Spark training requires an IPv4 address on the k3s cni0 bridge."; return 1; }
+      training_origin="$PUBLIC_BASE_URL"
+    else
+      training_host=127.0.0.1
+      training_origin="http://127.0.0.1:${TRAINING_PORT}"
+    fi
+  fi
   log "Installing the openshell-training systemd service on port ${TRAINING_PORT}"
-  # Re-point the Envoy upstream at the node's current InternalIP on every start
-  # (the IP can change across a VM stop/start).
-  $SUDO tee /usr/local/bin/openshell-training-endpoint.sh >/dev/null <<'HSH'
+  # Refresh Brev's node IP across VM restarts. Spark uses the CNI address
+  # selected for the service, which stays fixed for the lifetime of the cluster.
+  $SUDO tee /usr/local/bin/openshell-training-endpoint.sh >/dev/null <<'HSH' || return 1
 #!/usr/bin/env bash
 export KUBECONFIG="${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 kubectl get endpointslice training-host -n openshell >/dev/null 2>&1 || exit 0
-ip="$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
+ip="${HOST:-0.0.0.0}"
+if [[ "$ip" == "0.0.0.0" ]]; then
+  ip="$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
+fi
 [ -n "$ip" ] || exit 0
 kubectl patch endpointslice training-host -n openshell --type merge \
   -p "{\"endpoints\":[{\"addresses\":[\"$ip\"],\"conditions\":{\"ready\":true}}]}" >/dev/null 2>&1 || true
 HSH
-  $SUDO chmod +x /usr/local/bin/openshell-training-endpoint.sh
+  $SUDO chmod +x /usr/local/bin/openshell-training-endpoint.sh || return 1
   # Replace the previous unit name if this box ran an older version.
   $SUDO systemctl disable --now openshell-workshop.service >/dev/null 2>&1 || true
   $SUDO rm -f /etc/systemd/system/openshell-workshop.service
-  $SUDO tee /etc/systemd/system/openshell-training.service >/dev/null <<EOF
+  $SUDO tee /etc/systemd/system/openshell-training.service >/dev/null <<EOF || return 1
 [Unit]
 Description=OpenShell on Kubernetes training site (lessons + live shell)
 After=network-online.target k3s.service
@@ -378,7 +474,8 @@ User=${run_user}
 WorkingDirectory=${site}
 Environment=NODE_ENV=production
 Environment=PORT=${TRAINING_PORT}
-Environment=HOST=0.0.0.0
+Environment=HOST=${training_host}
+Environment=LAB_ALLOWED_ORIGIN=${training_origin}
 Environment=KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 Environment=LAB_KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 Environment=LAB_CWD=${ROOT}
@@ -394,9 +491,9 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
-  $SUDO systemctl daemon-reload
+  $SUDO systemctl daemon-reload || return 1
   $SUDO systemctl enable openshell-training.service >/dev/null 2>&1 || true
-  $SUDO systemctl restart openshell-training.service
+  $SUDO systemctl restart openshell-training.service || return 1
   log "Training site running on port ${TRAINING_PORT}"
 
   # With SSO, serve the site through Envoy on the public host, so the site,
@@ -404,8 +501,12 @@ EOF
   # so a selector-less Service + EndpointSlice point Envoy at node:PORT.
   if [[ "${ENABLE_SSO}" == "true" ]]; then
     local node_ip
-    node_ip="$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
-    [[ -n "${node_ip}" ]] || node_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    if [[ "$DEPLOYMENT_TARGET" == "dgx-spark" ]]; then
+      node_ip="$training_host"
+    else
+      node_ip="$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)"
+      [[ -n "${node_ip}" ]] || node_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    fi
     log "Routing the training site through Envoy (node ${node_ip}:${TRAINING_PORT})"
     kubectl -n openshell delete httproute workshop --ignore-not-found >/dev/null 2>&1 || true
     kubectl -n openshell delete svc workshop --ignore-not-found >/dev/null 2>&1 || true
@@ -447,7 +548,7 @@ YAML
   fi
 }
 
-if [[ "${ENABLE_SSO}" == "true" && -z "${ANSIBLE_TAGS:-}" ]]; then
+if [[ "$DEPLOYMENT_TARGET" == "brev" && "${ENABLE_SSO}" == "true" && -z "${ANSIBLE_TAGS:-}" ]]; then
   publish_envoy_sockets
 fi
 
@@ -455,16 +556,33 @@ if [[ "${ENABLE_TRAINING}" == "true" ]]; then
   # A targeted run (ANSIBLE_TAGS=...) leaves the running site untouched.
   if [[ -n "${ANSIBLE_TAGS:-}" ]]; then
     log "ANSIBLE_TAGS=${ANSIBLE_TAGS} set — skipping the training-site rebuild."
+  elif [[ "$DEPLOYMENT_TARGET" == "dgx-spark" ]]; then
+    deploy_training || die "Training site deploy failed. See: journalctl -u openshell-training"
   else
     deploy_training || warn "Training site deploy failed (non-fatal) — the platform is up. See: journalctl -u openshell-training"
   fi
 fi
 
 # ---- access summary ---------------------------------------------------------
-NODE_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+SETUP_ENTRYPOINT=./scripts/setup.sh
+if [[ "$DEPLOYMENT_TARGET" == "dgx-spark" ]]; then
+  SETUP_ENTRYPOINT=./dgx-spark/setup.sh
+fi
 echo
-log "Done. OpenShell is running on Kubernetes (k3s) on this VM."
-if [[ "${ENABLE_SSO}" == "true" ]]; then
+log "Done. OpenShell is running on Kubernetes (k3s) on this host."
+if [[ "$DEPLOYMENT_TARGET" == "dgx-spark" && "${ENABLE_SSO}" == "true" ]]; then
+  cat <<EOF
+
+  From your laptop, follow dgx-spark/README.md to trust the lab CA and map both UI hostnames.
+  Then open the tunnel (replace user@spark with your SSH destination):
+    ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:${ENVOY_WEB_NODEPORT}:127.0.0.1:${ENVOY_WEB_NODEPORT} user@spark
+    ${PUBLIC_BASE_URL}/          training site
+    ${PUBLIC_BASE_URL}/grafana   Grafana
+    ${PUBLIC_BASE_URL}/auth      Keycloak
+    ${CONSOLE_URL}/              OpenShell Console
+  Sign in as demo (admin) or learner (user); passwords: grep KC_ .sso-secrets.env
+EOF
+elif [[ "${ENABLE_SSO}" == "true" ]]; then
   cat <<EOF
 
   Public URLs (Brev / launchpad Secure Links; each one forwards a host port):
@@ -475,10 +593,15 @@ if [[ "${ENABLE_SSO}" == "true" ]]; then
   Sign in as demo (admin) or learner (user); passwords: grep KC_ .sso-secrets.env
 EOF
 elif [[ "${ENABLE_TRAINING}" == "true" ]]; then
-  cat <<EOF
+  if [[ "$DEPLOYMENT_TARGET" == "dgx-spark" ]]; then
+    printf '\n  Training site: http://127.0.0.1:%s/ (forward this loopback port over SSH)\n' "$TRAINING_PORT"
+  else
+    NODE_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    cat <<EOF
 
   Training site: http://${NODE_IP:-<vm-ip>}:${TRAINING_PORT}/   (expose port ${TRAINING_PORT})
 EOF
+  fi
 fi
 cat <<EOF
 
@@ -500,4 +623,4 @@ cat <<EOF
           model ${MODEL_NAME} (alias "default")
 EOF
 echo
-echo "  Re-run after editing .env:  ./scripts/setup.sh"
+echo "  Re-run after editing .env:  ${SETUP_ENTRYPOINT}"

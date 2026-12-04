@@ -6,6 +6,23 @@
   environment:
     KUBECONFIG: /etc/rancher/k3s/k3s.yaml
   block:
+    - name: Build and import the local sandbox image into k3s
+      when: sandbox_image_source == 'local'
+      vars:
+        sandbox_image_ref: "{{ sandbox_image_repository }}:{{ sandbox_image_tag }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if ! docker info >/dev/null 2>&1; then
+          echo "Local sandbox images require a running Docker engine on the k3s host." >&2
+          exit 1
+        fi
+        image={{ sandbox_image_ref | quote }}
+        docker build --platform linux/{{ linux_artifact_arch }} --tag "$image" {{ (playbook_dir ~ '/../images/pi-sandbox') | quote }}
+        docker image save "$image" | k3s ctr --namespace k8s.io images import -
+        k3s crictl inspecti "$image" >/dev/null
+      args: { executable: /bin/bash }
+      changed_when: true
+
     - name: Ensure the gateway namespace
       ansible.builtin.shell: |
         kubectl create namespace {{ openshell_namespace }} --dry-run=client -o yaml | kubectl apply -f -
@@ -51,8 +68,10 @@
         helm upgrade --install openshell {{ openshell_chart }} \
           --version {{ openshell_chart_version }} \
           --namespace {{ openshell_namespace }} \
-          --set sandbox.image.repository={{ sandbox_image_repository }} \
-          --set-string sandbox.image.tag={{ sandbox_image_tag }} \
+          --set-string sandbox.image.repository={{ sandbox_image_repository | quote }} \
+          --set-string sandbox.image.tag={{ sandbox_image_tag | quote }} \
+          --set-string sandbox.image.digest={{ sandbox_image_digest | quote }} \
+          {{ '--set-string sandbox.image.pullPolicy=' ~ (sandbox_image_pull_policy | quote) if sandbox_image_pull_policy else '' }} \
           -f /tmp/openshell-values.yaml \
           {{ '-f /tmp/openshell-values.mtls.yaml' if (cert_manager_enabled | bool) else '' }} \
           {{ '-f /tmp/openshell-values.otlp.yaml' if (openshell_otlp_enabled | bool) else '' }} \

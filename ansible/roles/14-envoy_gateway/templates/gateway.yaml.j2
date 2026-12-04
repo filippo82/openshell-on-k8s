@@ -1,4 +1,4 @@
-# The Gateway. One HTTP listener (web) carries all path-routed UIs (/auth,
+# The Gateway. One web listener carries all path-routed UIs (/auth,
 # /grafana, /headlamp); the gRPC listener carries the OpenShell gateway.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -9,8 +9,17 @@ spec:
   gatewayClassName: eg
   listeners:
     - name: web            # single public host → path routes
+{% if spark_ssh_access | bool %}
+      protocol: HTTPS
+      port: {{ envoy_web_nodeport }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: spark-ingress-tls
+{% else %}
       protocol: HTTP
       port: 80
+{% endif %}
       allowedRoutes:
         namespaces:
           from: All

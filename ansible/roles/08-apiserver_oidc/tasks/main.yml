@@ -4,6 +4,55 @@
 - name: apiserver OIDC
   become: true
   block:
+    - name: Prepare Spark host access to the HTTPS issuer
+      when: spark_ssh_access | bool
+      block:
+        - name: Read the public lab CA from the cluster
+          ansible.builtin.command: >-
+            k3s kubectl -n {{ openshell_namespace }} get configmap {{ lab_ca_bundle_configmap }}
+            -o jsonpath='{.data.lab-ca\.crt}'
+          register: _spark_ca
+          changed_when: false
+          failed_when: _spark_ca.rc != 0 or 'BEGIN CERTIFICATE' not in _spark_ca.stdout
+
+        - name: Install the CA for the Spark API server and SSH clients
+          ansible.builtin.copy:
+            content: "{{ _spark_ca.stdout }}\n"
+            dest: "{{ spark_lab_ca_file }}"
+            owner: root
+            group: root
+            mode: "0644"
+          register: _spark_ca_file
+
+        - name: Resolve the Spark UI hostnames to loopback on the server
+          ansible.builtin.blockinfile:
+            path: /etc/hosts
+            marker: "# {mark} OPEN SHELL SPARK"
+            block: >-
+              127.0.0.1 {{ keycloak_base_url | urlsplit('hostname') }}
+              {{ console_url | urlsplit('hostname') }}
+
+        - name: Wait for Keycloak discovery through Spark HTTPS ingress
+          ansible.builtin.command:
+            argv:
+              - curl
+              - --fail
+              - --silent
+              - --show-error
+              - --max-time
+              - "5"
+              - --noproxy
+              - "*"
+              - --cacert
+              - "{{ spark_lab_ca_file }}"
+              - "{{ keycloak_issuer_url }}/.well-known/openid-configuration"
+          register: _spark_issuer
+          changed_when: false
+          retries: 30
+          delay: 5
+          until: _spark_issuer.rc == 0 and
+            (_spark_issuer.stdout | from_json).issuer == keycloak_issuer_url
+
     - name: Ensure k3s config drop-in dir
       ansible.builtin.file:
         path: /etc/rancher/k3s/config.yaml.d
@@ -21,7 +70,7 @@
       ansible.builtin.systemd:
         name: k3s
         state: restarted
-      when: oidc_dropin.changed
+      when: oidc_dropin.changed or (_spark_ca_file.changed | default(false))
 
     - name: Wait for the apiserver to come back
       ansible.builtin.command: k3s kubectl get --raw=/readyz

@@ -1,8 +1,8 @@
-# OpenShell on Kubernetes — a Brev Launchable
+# OpenShell on Kubernetes
 
 Stand up **[NVIDIA OpenShell](https://docs.nvidia.com/openshell/) 0.1.7** on a real Kubernetes
 cluster and run **agents** ([pi](https://github.com/earendil-works/pi)) inside isolated, policy-controlled sandboxes —
-on a **single VM**, with **one command**.
+on a **single Brev VM or DGX Spark**.
 
 It's a teaching launchable. You get the platform (k3s, the OpenShell gateway, Keycloak sign-in,
 the [OpenShell Console](https://github.com/ai-openshell/console), LiteLLM, Prometheus, Grafana,
@@ -26,7 +26,12 @@ refused with `403 policy_denied`.
 
 ![The key the agent never sees: placeholder in the sandbox, policy check and key injection in the supervisor, LiteLLM and the model upstream; a denied admin call is logged.](docs/credential-flow.svg)
 
-## Quick start (on the VM)
+## Quick start
+
+For an ARM64 DGX Spark, use [the Spark setup and SSH access guide](dgx-spark/README.md).
+It deploys the same course and uses either a locally built sandbox image or a registry image.
+
+### Brev VM
 
 ```bash
 cp .env.example .env
@@ -124,6 +129,7 @@ Everything is driven by `.env` (see [.env.example](.env.example)):
 
 ```
 scripts/setup.sh          # entrypoint: single-VM bring-up
+dgx-spark/                # Spark entrypoint and SSH access guide
 scripts/fleet             # runtime ops for agent-0..N: up / down / status / task / shell / logs
 scripts/fleet.sh          # Module 4 capstone: the SRE copilot fleet from a spec (fleet.txt)
 scripts/lab-cli-setup.sh  # point a user's openshell CLI at the gateway as the lab operator

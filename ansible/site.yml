@@ -68,14 +68,14 @@
       ansible.builtin.shell: |
         set -euo pipefail
         if command -v helm >/dev/null 2>&1 && helm version --template '{{ '{{' }}.Version{{ '}}' }}' | grep -qx '{{ helm_version }}'; then exit 0; fi
-        tmp="$(mktemp -d)"; cd "$tmp"
-        f="helm-{{ helm_version }}-linux-amd64.tar.gz"
+        tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT; cd "$tmp"
+        platform=linux-{{ linux_artifact_arch }}
+        f="helm-{{ helm_version }}-${platform}.tar.gz"
         curl -fsSL --retry 3 -o "$f" "https://get.helm.sh/$f"
         curl -fsSL --retry 3 -o "$f.sha256sum" "https://get.helm.sh/$f.sha256sum"
         sha256sum -c "$f.sha256sum"
-        tar -xzf "$f" linux-amd64/helm
-        install -m 0755 linux-amd64/helm /usr/local/bin/helm
-        rm -rf "$tmp"
+        tar -xzf "$f" "${platform}/helm"
+        install -m 0755 "${platform}/helm" /usr/local/bin/helm
       args: { executable: /bin/bash }
       changed_when: false
       tags: [litellm, postgres, gateway, kyverno, monitoring, cert-manager, keycloak, envoy, console, headlamp]
@@ -118,7 +118,7 @@
   become: true
   tags: [apiserver-oidc, dashboard]
   roles:
-    - { role: "08-apiserver_oidc", when: apiserver_oidc_enabled | bool }
+    - { role: "08-apiserver_oidc", when: apiserver_oidc_enabled | bool and not (spark_ssh_access | bool) }
 
 - name: Component — OpenShell gateway
   hosts: server
@@ -159,6 +159,13 @@
   tags: [envoy]
   roles:
     - { role: "14-envoy_gateway", when: envoy_gateway_enabled | bool }
+
+- name: Component — Spark apiserver OIDC + RBAC (after HTTPS ingress)
+  hosts: server
+  become: true
+  tags: [apiserver-oidc, dashboard]
+  roles:
+    - { role: "08-apiserver_oidc", when: apiserver_oidc_enabled | bool and spark_ssh_access | bool }
 
 # The console's HTTPRoute attaches to the fleet-gw Gateway (Envoy, above).
 - name: Component — OpenShell Console (ai-openshell/console, optional)
